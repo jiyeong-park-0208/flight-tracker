@@ -40,6 +40,17 @@ WEEKDAYS = "월화수목금토일"
 
 # ───────────────────────── 조회 ─────────────────────────
 
+class CaptchaError(RuntimeError):
+    pass
+
+
+class EmptyResult(RuntimeError):
+    pass
+
+
+CAPTCHA_MARKERS = ("/sorry/index", "unusual traffic", "비정상적인 트래픽")
+STATS = {"captcha": 0, "empty": 0, "other_errors": 0}
+
 def _segment_number(seg, fallback_code):
     """구간 데이터에서 편명(KE 819 등)을 최대한 꺼낸다. 형식이 바뀌면 None."""
     try:
@@ -63,21 +74,27 @@ def parse_payload(page_html):
     """
     from selectolax.lexbor import LexborHTMLParser
 
+    if any(m in page_html for m in CAPTCHA_MARKERS):
+        raise CaptchaError("CAPTCHA (구글이 자동 조회로 판단해 차단)")
     script = LexborHTMLParser(page_html).css_first(r"script.ds\:1")
     if script is None:
-        raise RuntimeError("결과 데이터 없음 (CAPTCHA 또는 페이지 구조 변경)")
+        raise RuntimeError("결과 데이터 없음 (페이지 구조 변경 가능성)")
     raw = script.text().split("data:", 1)[1].rsplit(",", 1)[0]
     if raw.endswith("errorHasStatus: true"):
-        return []
+        raise EmptyResult("빈 응답 (구글 오류 표시)")
     payload = json.loads(raw)
 
-    out, seen = [], set()
+    found_block = False
+    best = {}  # 편명 → 그 응답 안에서 가장 싼 항목
     # [2]: 추천 항공편, [3]: 기타 항공편 (둘 중 하나만 있을 수 있음)
     for idx in (2, 3):
         try:
-            block = payload[idx][0] or []
+            block = payload[idx][0]
         except (IndexError, TypeError):
             continue
+        if not block:
+            continue
+        found_block = True
         for item in block:
             try:
                 flight, price = item[0], item[1][0][1]
@@ -90,13 +107,13 @@ def parse_payload(page_html):
             carrier = flight[0]
             dep, arr = _hhmm(seg[8]), _hhmm(seg[10])
             number = _segment_number(seg, carrier) or f"{carrier} {dep}"
-            key = (number, dep)
-            if key in seen:
-                continue
-            seen.add(key)
-            out.append({"carrier": carrier, "number": number, "dep": dep,
-                        "arr": arr, "price": int(price)})
-    return out
+            f = {"carrier": carrier, "number": number, "dep": dep, "arr": arr, "price": int(price)}
+            # 같은 편이 한 응답에 여러 번 나오면(판매처가 다르면 그럴 수 있다) 더 싼 쪽을 남긴다
+            if number not in best or f["price"] < best[number]["price"]:
+                best[number] = f
+    if not found_block:
+        raise EmptyResult("빈 응답 (항공편 목록 없음)")
+    return sorted(best.values(), key=lambda f: f["dep"])
 
 
 def fetch_one(date, origin, dest, seat):
@@ -119,7 +136,16 @@ def fetch_one(date, origin, dest, seat):
                         merged[k] = f
                 ok += 1
                 break
-            except Exception as e:  # 네트워크/CAPTCHA 등
+            except EmptyResult as e:
+                STATS["empty"] += 1
+                last_err = e
+                break  # 같은 자리에서 바로 재시도해도 비슷하다. 다음 바퀴에 맡긴다
+            except CaptchaError as e:
+                STATS["captcha"] += 1
+                last_err = e
+                time.sleep(120 * (attempt + 1))
+            except Exception as e:  # 네트워크 등
+                STATS["other_errors"] += 1
                 last_err = e
                 time.sleep(20 * (attempt + 1))
         if i + 1 < CONFIG.get("fetches_per_query", 1):
@@ -137,19 +163,23 @@ def target_dates(today=None):
 
 
 def collect(dates):
-    """한 달 전체를 passes번 돌고 결과를 합친다.
+    """조회 기간 전체를 passes번 돌고 결과를 합친다.
 
     구글은 중국 항공사(FM/MU) 운임을 늦게 붙이는 경우가 있어,
-    한 바퀴 돈 뒤 몇 분 지나 다시 조회하면 빠졌던 편이 잡히는 일이 많다.
+    한 바퀴 돈 뒤 다시 조회하면 빠졌던 편이 잡히는 일이 많다.
+    같은 조회가 돌아오기까지 이미 10분 이상 걸리므로 바퀴 사이 대기는 기본 0.
+    두 번째 바퀴 이후 얼마나 보탬이 됐는지 stats에 남긴다.
     """
     carriers = set(CONFIG["carriers"])
     passes = CONFIG.get("passes", 2)
     result = {"fetched_at": dt.datetime.now().isoformat(timespec="minutes"), "data": {}, "errors": []}
     total = passes * len(dates) * len(ROUTES) * len(SEATS)
     n = 0
+    stats = {"passes": passes, "first_pass_flights": 0, "later_new": 0, "later_cheaper": 0,
+             "later_max_drop": 0, "later_drops": []}
     for ps in range(passes):
-        if ps:
-            time.sleep(CONFIG.get("pass_gap_seconds", 300))
+        if ps and CONFIG.get("pass_gap_seconds", 0):
+            time.sleep(CONFIG["pass_gap_seconds"])
         for origin, dest, _ in ROUTES:
             for seat, _ in SEATS:
                 key = f"{origin}-{dest}-{seat}"
@@ -164,7 +194,18 @@ def collect(dates):
                         for f in flights:
                             if f["carrier"] not in carriers:
                                 continue
-                            if f["number"] not in have or f["price"] < have[f["number"]]["price"]:
+                            old = have.get(f["number"])
+                            if ps == 0:
+                                stats["first_pass_flights"] += old is None
+                            elif old is None:
+                                stats["later_new"] += 1
+                                stats["later_drops"].append(f"{key} {date} {f['number']} 새로 발견 {won(f['price'])}")
+                            elif f["price"] < old["price"]:
+                                drop = old["price"] - f["price"]
+                                stats["later_cheaper"] += 1
+                                stats["later_max_drop"] = max(stats["later_max_drop"], drop)
+                                stats["later_drops"].append(f"{key} {date} {f['number']} -{won(drop)}")
+                            if old is None or f["price"] < old["price"]:
                                 have[f["number"]] = f
                         slot["flights"] = sorted(have.values(), key=lambda f: f["dep"])
                         print(f"[{n}/{total}] {key} {date}: {len(slot['flights'])}편", flush=True)
@@ -179,6 +220,13 @@ def collect(dates):
                 slot["error"] = slot.get("last_error", "조회 실패")
                 result["errors"].append(f"{key} {date}: {slot['error']}")
             slot.pop("last_error", None)
+    stats.update(STATS, final_failures=len(result["errors"]))
+    result["stats"] = stats
+    print("── 조회 통계 ──")
+    print(f"1차 조회 항공편    {stats['first_pass_flights']}")
+    print(f"2차 이후 새로 발견 {stats['later_new']}")
+    print(f"2차 이후 가격 인하 {stats['later_cheaper']} (최대 {won(stats['later_max_drop'])}원)")
+    print(f"빈 응답 {stats['empty']} · CAPTCHA {stats['captcha']} · 기타 오류 {stats['other_errors']} · 최종 실패 {stats['final_failures']}")
     return result
 
 
@@ -294,6 +342,14 @@ def build_report(cur, prev):
         x = dt.date.fromisoformat(iso)
         return f"{x.month}/{x.day}({WEEKDAYS[x.weekday()]})"
     period = f"{md(all_dates[0])} ~ {md(all_dates[-1])} · {len(all_dates)}일" if all_dates else ""
+    st = cur.get("stats")
+    stats_line = ""
+    if st:
+        stats_line = (f'<p style="font-size:11px;color:#9ca3af;text-align:center;">'
+                      f'조회 통계 · {st["passes"]}바퀴 · 1차 {st["first_pass_flights"]}편 · '
+                      f'2차 이후 새로 발견 {st["later_new"]}편 · 가격 인하 {st["later_cheaper"]}편'
+                      f'(최대 {won(st["later_max_drop"])}원) · 빈 응답 {st["empty"]} · '
+                      f'CAPTCHA {st["captcha"]} · 최종 실패 {st["final_failures"]}</p>')
     errors = ""
     if cur["errors"]:
         errors = (f'<div style="{S["card"]}border-color:#f3c2bd;"><b style="color:#c0392b;">조회 실패 {len(cur["errors"])}건</b>'
@@ -314,6 +370,7 @@ def build_report(cur, prev):
 </div>
 {errors}
 {sections}
+{stats_line}
 <p style="font-size:11px;color:#9ca3af;text-align:center;">가격은 조회 시점 기준이며 실제 예약 시 달라질 수 있습니다.</p>
 </div></body></html>'''
 
