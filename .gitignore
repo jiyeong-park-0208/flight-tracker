@@ -1,0 +1,7 @@
+config.json
+.venv/
+data/
+reports/
+logs/
+debug.html
+*.zip

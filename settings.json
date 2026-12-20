@@ -1,0 +1,10 @@
+{
+  "month": "2027-01",
+  "carriers": ["KE", "MU", "FM"],
+  "delay_seconds": [4, 8],
+  "fetches_per_query": 1,
+  "passes": 2,
+  "pass_gap_seconds": 300,
+  "send_email": true,
+  "keychain_service": "flight-tracker-gmail"
+}
