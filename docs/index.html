@@ -1,1 +1,222 @@
-<!DOCTYPE html><meta charset="utf-8"><title>김포↔홍차오 최저가</title><p style="font-family:sans-serif">첫 리포트를 기다리는 중입니다.</p>
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>김포↔홍차오 편도 최저가</title>
+<style>
+  :root {
+    --bg: #f5f6f8; --card: #fff; --line: #e3e6ec; --line2: #eceef2; --head: #f0f2f5;
+    --text: #1d2330; --muted: #6b7280; --faint: #9ca3af;
+    --best: #d9f2e3; --day: #eef8f1; --down: #0b7a3e; --up: #c0392b; --sat: #2563eb; --sun: #c0392b;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px; background: var(--bg); color: var(--text);
+         font-family: -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif; }
+  .wrap { max-width: 1280px; margin: 0 auto; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 20px 22px; margin-bottom: 20px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 17px; margin: 0 0 4px; }
+  .period { font-size: 15px; font-weight: 600; margin: 0 0 6px; }
+  .sub { font-size: 12px; color: var(--muted); margin: 0 0 14px; }
+  table { border-collapse: collapse; font-size: 12.5px; width: 100%; }
+  th { background: var(--head); border: 1px solid var(--line); padding: 6px 8px; font-weight: 600; text-align: center; white-space: nowrap; }
+  th .fl { font-weight: 400; color: #4b5563; }
+  td { border: 1px solid var(--line2); padding: 5px 8px; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  td.l, td.date { text-align: left; font-weight: 600; }
+  td.date a { color: inherit; text-decoration: none; }
+  td.date a:hover { text-decoration: underline; }
+  td.daymin { background: #fafbfc; font-weight: 700; }
+  td.none { color: #c4c8d0; }
+  td.best { background: var(--best); font-weight: 700; }
+  td.dbest { background: var(--day); font-weight: 600; }
+  .sat { color: var(--sat); } .sun { color: var(--sun); }
+  .dn { color: var(--down); font-size: 11px; } .upc { color: var(--up); font-size: 11px; }
+  .scroll { overflow-x: auto; }
+  .summary { max-width: 760px; }
+  .filters { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; margin: 14px 0 0; font-size: 13px; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .seg button { border: 0; background: #fff; padding: 6px 12px; font: inherit; cursor: pointer; color: var(--muted); }
+  .seg button + button { border-left: 1px solid var(--line); }
+  .seg button.on { background: var(--text); color: #fff; }
+  .progress { background: #f0fdf4; border-color: #bbf7d0; }
+  .bar { background: #e5e7eb; border-radius: 6px; height: 14px; overflow: hidden; max-width: 520px; }
+  .bar > div { background: #16a34a; height: 14px; transition: width .4s; }
+  .warn { border-color: #f3c2bd; }
+  .notice { background: #fff8e6; border-color: #f3d48a; }
+  .foot { font-size: 11px; color: var(--faint); text-align: center; line-height: 1.7; }
+  a.link { color: var(--sat); }
+  .muted { color: var(--faint); }
+</style>
+</head>
+<body>
+<div class="wrap" id="app"><div class="card">불러오는 중…</div></div>
+
+<script>
+const ROUTES = [["GMP", "SHA", "가는 편 · 김포 → 홍차오"], ["SHA", "GMP", "오는 편 · 홍차오 → 김포"]];
+const SEATS = [["economy", "이코노미"], ["business", "비즈니스"]];
+const AIRLINES = { KE: "대한항공", MU: "동방항공", FM: "상하이항공", OZ: "아시아나" };
+const WD = "월화수목금토일";
+const params = new URLSearchParams(location.search);
+const VIEW_PREV = params.get("view") === "previous";
+const state = { route: params.get("route") || "all", seat: params.get("seat") || "all" };
+let DATA = null, PREV = null, timer = null;
+
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const won = v => v.toLocaleString("ko-KR");
+const day = iso => { const d = new Date(iso + "T00:00:00"); return { m: d.getMonth() + 1, d: d.getDate(), w: (d.getDay() + 6) % 7 }; };
+const md = iso => { const x = day(iso); return `${x.m}/${x.d}(${WD[x.w]})`; };
+
+async function getJSON(name) {
+  const r = await fetch(`${name}?t=${Date.now()}`, { cache: "no-store" });
+  if (!r.ok) throw new Error(r.status);
+  return r.json();
+}
+
+async function load() {
+  try {
+    DATA = await getJSON(VIEW_PREV ? "previous.json" : "data.json");
+  } catch (e) {
+    document.getElementById("app").innerHTML =
+      `<div class="card"><h1>김포 ↔ 상하이 홍차오 편도 최저가</h1><p class="sub">${VIEW_PREV ? "어제 결과가 아직 없습니다." : "첫 조회 결과를 기다리는 중입니다."}</p></div>`;
+    return;
+  }
+  if (!VIEW_PREV) { try { PREV = await getJSON("previous.json"); } catch (e) { PREV = null; } }
+  render();
+  clearTimeout(timer);
+  if (DATA.progress && !VIEW_PREV) timer = setTimeout(load, 60000);  // 조회 중이면 1분마다 다시 읽기
+}
+
+function prevPrice(key, date, number) {
+  const slot = PREV?.data?.[key]?.[date];
+  const f = slot?.flights?.find(x => x.number === number);
+  return f ? f.price : null;
+}
+
+function progressCard(p) {
+  const pct = p.total ? Math.round(p.done / p.total * 100) : 0;
+  const eta = p.eta_min != null ? ` · 예상 남은 시간 약 ${p.eta_min}분` : "";
+  const mins = Math.round((DATA.progress_publish_seconds || 300) / 60);
+  return `<div class="card progress">
+    <div style="font-size:15px;font-weight:700;margin-bottom:8px;">🟢 항공권 조회 중 · ${p.pass}/${p.passes}차 조회</div>
+    <div class="bar"><div style="width:${pct}%"></div></div>
+    <div style="font-size:13px;margin-top:8px;"><b>${pct}%</b> · ${p.done} / ${p.total}건 조회 완료${eta} · ${esc(p.updated)} 기준
+      <span class="muted">(약 ${mins}분마다 갱신, 이 화면은 1분마다 자동으로 다시 읽음)</span></div>
+    <p class="sub" style="margin:8px 0 0;">아래 표는 지금까지 수집한 결과입니다. 아직 조회 전인 날짜·편은 비어 있고,
+      2차 조회에서 상하이항공·동방항공 운임이 더 채워질 수 있습니다.
+      <a class="link" href="?view=previous">어제 최종 결과 보기</a></p>
+  </div>`;
+}
+
+function segButtons(name, items) {
+  return `<span class="seg">${items.map(([v, label]) =>
+    `<button data-f="${name}" data-v="${v}" class="${state[name] === v ? "on" : ""}">${label}</button>`).join("")}</span>`;
+}
+
+function section(key, routeLabel, seatLabel) {
+  const days = DATA.data[key] || {};
+  const all = [];
+  for (const [date, v] of Object.entries(days)) for (const f of v.flights) all.push([date, f]);
+  const order = Object.fromEntries(DATA.carriers.map((c, i) => [c, i]));
+  const colMap = {};
+  for (const [, f] of all) colMap[f.number] ??= f;
+  const cols = Object.values(colMap).sort((a, b) => (order[a.carrier] ?? 99) - (order[b.carrier] ?? 99) || a.dep.localeCompare(b.dep));
+  const periodMin = all.length ? Math.min(...all.map(([, f]) => f.price)) : null;
+
+  const head = cols.map(c => `<th>${esc(AIRLINES[c.carrier] || c.carrier)}<br><span class="fl">${esc(c.number)}<br>${c.dep}→${c.arr}</span></th>`).join("");
+  const rows = DATA.dates.map(date => {
+    const v = days[date];
+    const x = day(date);
+    const wcls = x.w === 6 ? "sun" : x.w === 5 ? "sat" : "";
+    let label = `${x.m}/${x.d} <span class="${wcls}">(${WD[x.w]})</span>`;
+    if (v?.url) label = `<a href="${esc(v.url)}" target="_blank" rel="noopener">${label}</a>`;
+    if (!v) return `<tr><td class="date">${label}</td><td class="daymin muted">조회 전</td>${cols.map(() => `<td class="none">–</td>`).join("")}</tr>`;
+    const byNum = Object.fromEntries(v.flights.map(f => [f.number, f]));
+    const dayMin = v.flights.length ? Math.min(...v.flights.map(f => f.price)) : null;
+    const cells = cols.map(c => {
+      const f = byNum[c.number];
+      if (!f) return `<td class="none">–</td>`;
+      const cls = f.price === periodMin ? "best" : f.price === dayMin ? "dbest" : "";
+      const old = prevPrice(key, date, f.number);
+      const delta = old == null || old === f.price ? "" :
+        f.price < old ? ` <span class="dn">▼${won(old - f.price)}</span>` : ` <span class="upc">▲${won(f.price - old)}</span>`;
+      return `<td class="${cls}">${won(f.price)}${delta}</td>`;
+    }).join("");
+    const dm = v.error ? `<span style="color:var(--up)">조회 실패</span>` : dayMin == null ? `<span class="muted">없음</span>` : won(dayMin);
+    return `<tr><td class="date">${label}</td><td class="daymin">${dm}</td>${cells}</tr>`;
+  }).join("");
+
+  return `<div class="card">
+    <h2>${routeLabel} — ${seatLabel}</h2>
+    <p class="sub">편도 · 성인 1명 · 원화 · 직항. 진한 초록 = 기간 최저가, 연한 초록 = 그날 최저가.
+      ${PREV ? "▼▲ = 어제 대비." : ""} 날짜를 누르면 구글 플라이트 검색이 열립니다.</p>
+    <div class="scroll"><table><tr><th>날짜</th><th>그날 최저</th>${head}</tr>${rows}</table></div>
+  </div>`;
+}
+
+function statsLines(st) {
+  if (!st) return [];
+  const L = [`${st.passes}바퀴 · 빈 응답 ${st.empty} · CAPTCHA ${st.captcha} · 기타 오류 ${st.other_errors} · 최종 실패 ${st.final_failures}`];
+  if (st.slots != null) {
+    L.push(`1차 발견 ${st.first_pass_flights}편 → 2차 이후 새로 발견 ${st.later_new}편, 가격 인하 ${st.later_cheaper}편 (최대 ${won(st.later_max_drop)}원)`);
+    L.push(`1차에 편은 다 찾았는데 2차에 가격이 내려간 건 ${st.complete_then_cheaper} / 그날 최저가가 바뀐 건 ${st.day_min_changed} (비교 ${st.slots}건)`);
+    const rate = (g, names) => Object.entries(g).sort().map(([k, v]) => `${names[k] || k} ${v.missed_first}/${v.found}`).join(", ");
+    L.push("1차 누락률 · 항공사: " + rate(st.by_carrier, AIRLINES));
+    L.push("1차 누락률 · 좌석: " + rate(st.by_seat, Object.fromEntries(SEATS)));
+  }
+  return L;
+}
+
+function render() {
+  const d = DATA;
+  const dates = d.dates || [];
+  const period = dates.length ? `${md(dates[0])} ~ ${md(dates[dates.length - 1])} · ${dates.length}일` : "";
+  const carriers = d.carriers.map(c => AIRLINES[c] || c).join(", ");
+
+  const summary = ROUTES.flatMap(([o, t, rl]) => SEATS.map(([s, sl]) => {
+    const all = Object.entries(d.data[`${o}-${t}-${s}`] || {}).flatMap(([date, v]) => v.flights.map(f => [date, f]));
+    if (!all.length) return `<tr><td class="l">${rl}</td><td class="l">${sl}</td><td class="l muted">결과 없음</td></tr>`;
+    const [bd, bf] = all.reduce((a, b) => b[1].price < a[1].price ? b : a);
+    return `<tr><td class="l">${rl}</td><td class="l">${sl}</td><td style="text-align:left"><b>${won(bf.price)}원</b> · ${md(bd)} ${esc(bf.number)} ${bf.dep}</td></tr>`;
+  })).join("");
+
+  const sections = ROUTES.flatMap(([o, t, rl]) => SEATS
+    .filter(([s]) => (state.route === "all" || state.route === `${o}-${t}`) && (state.seat === "all" || state.seat === s))
+    .map(([s, sl]) => section(`${o}-${t}-${s}`, rl, sl))).join("");
+
+  const errs = d.errors?.length && !d.progress
+    ? `<div class="card warn"><b style="color:var(--up)">조회 실패 ${d.errors.length}건</b><p class="sub" style="margin-top:6px">구글이 일시적으로 막았을 수 있습니다. 다음 조회 때 다시 시도합니다.</p></div>` : "";
+  const prevNote = VIEW_PREV ? `<div class="card notice"><b>어제 최종 결과를 보고 있습니다.</b> <a class="link" href="./">오늘 결과로 돌아가기</a></div>` : "";
+  const st = statsLines(d.stats);
+
+  document.getElementById("app").innerHTML = `
+    ${prevNote}
+    ${d.progress && !VIEW_PREV ? progressCard(d.progress) : ""}
+    <div class="card">
+      <h1>김포 ↔ 상하이 홍차오 편도 최저가</h1>
+      <p class="period">${period}</p>
+      <p class="sub">조회 ${esc(d.fetched_at.replace("T", " "))} · 출처: 구글 플라이트 (항공사 직판·여행사 중 최저가) · 대상: ${esc(carriers)}</p>
+      <table class="summary"><tr><th>구간</th><th>좌석</th><th>기간 최저가</th></tr>${summary}</table>
+      <div class="filters">
+        <span>구간 ${segButtons("route", [["all", "전체"], ["GMP-SHA", "가는 편"], ["SHA-GMP", "오는 편"]])}</span>
+        <span>좌석 ${segButtons("seat", [["all", "전체"], ["economy", "이코노미"], ["business", "비즈니스"]])}</span>
+      </div>
+    </div>
+    ${errs}
+    ${sections}
+    ${st.length ? `<p class="foot">조회 통계<br>${st.map(esc).join("<br>")}</p>` : ""}
+    <p class="foot">가격은 조회 시점 기준이며 실제 예약 시 달라질 수 있습니다.</p>`;
+
+  document.querySelectorAll("button[data-f]").forEach(b => b.onclick = () => {
+    state[b.dataset.f] = b.dataset.v;
+    const q = new URLSearchParams(location.search);
+    q.set(b.dataset.f, b.dataset.v);
+    history.replaceState(null, "", "?" + q.toString());
+    render();
+  });
+}
+
+load();
+</script>
+</body>
+</html>

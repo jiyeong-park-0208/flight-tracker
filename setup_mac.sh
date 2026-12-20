@@ -4,18 +4,6 @@ set -e
 cd "$(dirname "$0")"
 chmod +x *.sh
 
-# 개인 설정만 남기기 (메일 주소 등). 공용 설정은 settings.json 이 담당.
-python3 - <<'PY'
-import json, os
-keep = {}
-if os.path.exists("config.json"):
-    old = json.load(open("config.json"))
-    for k in ("email", "send_email", "keychain_service"):
-        if k in old: keep[k] = old[k]
-json.dump(keep, open("config.json", "w"), ensure_ascii=False, indent=2)
-print("개인 설정:", keep)
-PY
-
 git config user.name "jiyeong-park-0208"
 git config user.email "jiyeong-park-0208@users.noreply.github.com"
 git config credential.helper osxkeychain
