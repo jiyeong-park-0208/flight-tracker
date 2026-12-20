@@ -212,20 +212,40 @@ def _pass_stats(result):
     return st
 
 
-def collect(dates, on_pass_done=None):
+def collect(dates, on_progress=None):
     """조회 기간 전체를 passes번 돌고 결과를 합친다.
 
     구글은 중국 항공사(FM/MU) 운임을 늦게 붙이는 경우가 있어,
     한 바퀴 돈 뒤 다시 조회하면 빠졌던 편이 잡히는 일이 많다.
     같은 조회가 돌아오기까지 이미 10분 이상 걸리므로 바퀴 사이 대기는 기본 0.
     1차 결과를 따로 기억해 두었다가, 2차 이후가 얼마나 보탬이 됐는지 stats에 남긴다.
-    on_pass_done(중간 결과)는 마지막 바퀴 전, 매 바퀴가 끝날 때 불린다 (중간 리포트용).
+    on_progress(중간 결과)는 시작할 때, progress_publish_seconds마다, 바퀴가 끝날 때 불린다.
+    조회 횟수는 늘지 않는다 (이미 모은 결과로 리포트만 다시 그린다).
     """
     carriers = set(CONFIG["carriers"])
     passes = CONFIG.get("passes", 2)
     result = {"fetched_at": dt.datetime.now().isoformat(timespec="minutes"), "data": {}, "errors": []}
     total = passes * len(dates) * len(ROUTES) * len(SEATS)
     n = 0
+    started = time.time()
+    last_pub = [0.0]
+
+    def progress(ps, force=False):
+        if not on_progress or (not force and time.time() - last_pub[0] < CONFIG.get("progress_publish_seconds", 300)):
+            return
+        last_pub[0] = time.time()
+        snap = _finalize(result)
+        snap["errors"] = []  # 진행 중에는 아직 안 돈 바퀴가 있으니 실패 표시는 최종에만
+        elapsed = time.time() - started
+        snap["progress"] = {"done": n, "total": total, "pass": ps + 1, "passes": passes,
+                            "eta_min": round(elapsed / n * (total - n) / 60) if n else None,
+                            "updated": dt.datetime.now().strftime("%H:%M")}
+        try:
+            on_progress(snap)
+        except Exception as e:
+            print(f"진행 상황 게시 실패: {e}", flush=True)
+
+    progress(0, force=True)
     for ps in range(passes):
         if ps and CONFIG.get("pass_gap_seconds", 0):
             time.sleep(CONFIG["pass_gap_seconds"])
@@ -253,13 +273,9 @@ def collect(dates, on_pass_done=None):
                         print(f"[{n}/{total}] {key} {date}: 실패 {e}", flush=True)
                         slot["last_error"] = str(e)
                     time.sleep(random.uniform(*CONFIG.get("delay_seconds", [4, 8])))
-        if on_pass_done and ps + 1 < passes:
-            interim = _finalize(result)
-            interim["interim"] = f"{ps + 1}차 조회 결과입니다. {ps + 2}차 조회가 진행 중이며, 끝나면 이 화면이 갱신됩니다."
-            try:
-                on_pass_done(interim)
-            except Exception as e:
-                print(f"중간 리포트 실패: {e}", flush=True)
+                    progress(ps)
+        if ps + 1 < passes:
+            progress(ps + 1, force=True)  # 1차 완료 직후 한 번 확실히 게시
 
     stats = _pass_stats(result) if passes > 1 else {}
     final = _finalize(result)
@@ -405,9 +421,24 @@ def build_report(cur, prev):
         stats_line = ('<p style="font-size:11px;color:#9ca3af;text-align:center;line-height:1.7;">조회 통계<br>'
                       + "<br>".join(e(l) for l in stats_lines(st)) + "</p>")
     errors = ""
-    if cur.get("interim"):
-        errors += (f'<div style="{S["card"]}background:#fff8e6;border-color:#f3d48a;">'
-                   f'<b>⏳ {e(cur["interim"])}</b></div>')
+    progress_html = ""
+    pg = cur.get("progress")
+    if pg:
+        pct = round(pg["done"] / pg["total"] * 100) if pg["total"] else 0
+        eta = f' · 예상 남은 시간 약 {pg["eta_min"]}분' if pg.get("eta_min") is not None else ""
+        note = ("아래 표는 지금까지 수집한 결과입니다. 아직 조회 전인 날짜·편은 비어 있고, "
+                "2차 조회에서 상하이항공·동방항공 운임이 더 채워질 수 있습니다.")
+        prev_link = ('<br><a href="previous.html" style="color:#2563eb;">어제 최종 리포트 보기</a>'
+                     if (HERE / "docs" / "previous.html").exists() else "")
+        progress_html = f'''<!--progress-->
+<div style="{S["card"]}background:#f0fdf4;border-color:#bbf7d0;">
+  <div style="font-size:15px;font-weight:700;margin-bottom:8px;">🟢 항공권 조회 중 · {pg["pass"]}/{pg["passes"]}차 조회</div>
+  <div style="background:#e5e7eb;border-radius:6px;height:14px;overflow:hidden;max-width:520px;">
+    <div style="background:#16a34a;height:14px;width:{pct}%;"></div></div>
+  <div style="font-size:13px;margin-top:8px;"><b>{pct}%</b> · {pg["done"]} / {pg["total"]}건 조회 완료{eta}
+    · {pg["updated"]} 기준 (5분마다 갱신, 새로고침 필요)</div>
+  <p style="{S["sub"]}margin:8px 0 0;">{note}{prev_link}</p>
+</div>'''
     if cur["errors"]:
         errors = (f'<div style="{S["card"]}border-color:#f3c2bd;"><b style="color:#c0392b;">조회 실패 {len(cur["errors"])}건</b>'
                   f'<p style="{S["sub"]}margin-top:6px;">구글이 일시적으로 막았을 수 있습니다. 내일 다시 시도합니다.</p></div>')
@@ -415,6 +446,7 @@ def build_report(cur, prev):
     return f'''<!DOCTYPE html>
 <html lang="ko"><head><meta charset="utf-8"><title>김포↔홍차오 편도 최저가</title></head>
 <body style="{S["body"]}"><div style="{S["wrap"]}">
+{progress_html}
 <div style="{S["card"]}">
   <h1 style="font-size:20px;margin:0 0 4px;">김포 ↔ 상하이 홍차오 편도 최저가</h1>
   <p style="font-size:15px;font-weight:600;margin:0 0 6px;">{period}</p>
@@ -459,9 +491,9 @@ def publish(report_html, message):
     (HERE / "docs" / "index.html").write_text(report_html, encoding="utf-8")
     if (HERE / ".git").exists():
         r = subprocess.run(
-            f'git add docs/index.html && git commit -q -m "{message} $(date +%F)" && git push -q',
+            f'git add docs && git commit -q -m "{message} $(date +%F)" && git push -q',
             shell=True, cwd=HERE, capture_output=True, text=True)
-        print("중간 리포트 게시 완료" if r.returncode == 0 else f"중간 리포트 게시 실패: {r.stderr.strip()[:200]}", flush=True)
+        print(f"{message} 게시 완료" if r.returncode == 0 else f"{message} 게시 실패: {r.stderr.strip()[:200]}", flush=True)
 
 
 # ───────────────────────── 실행 ─────────────────────────
@@ -487,7 +519,10 @@ def main():
     else:
         prev_files = sorted(p for p in DATA_DIR.glob("*.json") if p.stem < today)
         prev = json.loads(prev_files[-1].read_text(encoding="utf-8")) if prev_files else None
-        cur = collect(dates, on_pass_done=lambda r: publish(build_report(r, prev), "중간 리포트"))
+        idx = HERE / "docs" / "index.html"
+        if not a.days and idx.exists() and "<!--progress-->" not in idx.read_text(encoding="utf-8"):
+            (HERE / "docs" / "previous.html").write_text(idx.read_text(encoding="utf-8"), encoding="utf-8")
+        cur = collect(dates, on_progress=lambda r: publish(build_report(r, prev), "진행 상황"))
         (DATA_DIR / f"{today}.json").write_text(json.dumps(cur, ensure_ascii=False, indent=1), encoding="utf-8")
 
     report = build_report(cur, prev)

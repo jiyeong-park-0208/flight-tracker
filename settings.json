@@ -14,5 +14,6 @@
   "passes": 2,
   "pass_gap_seconds": 0,
   "send_email": true,
-  "keychain_service": "flight-tracker-gmail"
+  "keychain_service": "flight-tracker-gmail",
+  "progress_publish_seconds": 300
 }
