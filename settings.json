@@ -1,7 +1,15 @@
 {
-  "month": "2027-01",
-  "carriers": ["KE", "MU", "FM"],
-  "delay_seconds": [4, 8],
+  "start_offset_days": 1,
+  "days": 30,
+  "carriers": [
+    "KE",
+    "MU",
+    "FM"
+  ],
+  "delay_seconds": [
+    4,
+    8
+  ],
   "fetches_per_query": 1,
   "passes": 2,
   "pass_gap_seconds": 300,

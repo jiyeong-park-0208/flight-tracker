@@ -7,11 +7,10 @@
 사용법:
   python3 tracker.py              # 조회 + 리포트 저장 + 메일 발송
   python3 tracker.py --no-email   # 메일 없이 리포트만
-  python3 tracker.py --days 1-3   # 일부 날짜만 (시험용)
+  python3 tracker.py --days 2     # 앞의 2일만 (시험용)
 """
 
 import argparse
-import calendar
 import datetime as dt
 import html
 import json
@@ -130,7 +129,14 @@ def fetch_one(date, origin, dest, seat):
     return sorted(merged.values(), key=lambda f: f["dep"]), q.url()
 
 
-def collect(year, month, days):
+def target_dates(today=None):
+    """조회 날짜: 오늘 + start_offset_days 부터 days 일."""
+    today = today or dt.date.today()
+    start = today + dt.timedelta(days=CONFIG.get("start_offset_days", 1))
+    return [(start + dt.timedelta(days=i)).isoformat() for i in range(CONFIG.get("days", 30))]
+
+
+def collect(dates):
     """한 달 전체를 passes번 돌고 결과를 합친다.
 
     구글은 중국 항공사(FM/MU) 운임을 늦게 붙이는 경우가 있어,
@@ -139,7 +145,7 @@ def collect(year, month, days):
     carriers = set(CONFIG["carriers"])
     passes = CONFIG.get("passes", 2)
     result = {"fetched_at": dt.datetime.now().isoformat(timespec="minutes"), "data": {}, "errors": []}
-    total = passes * len(days) * len(ROUTES) * len(SEATS)
+    total = passes * len(dates) * len(ROUTES) * len(SEATS)
     n = 0
     for ps in range(passes):
         if ps:
@@ -148,9 +154,8 @@ def collect(year, month, days):
             for seat, _ in SEATS:
                 key = f"{origin}-{dest}-{seat}"
                 bucket = result["data"].setdefault(key, {})
-                for d in days:
+                for date in dates:
                     n += 1
-                    date = f"{year}-{month:02d}-{d:02d}"
                     slot = bucket.setdefault(date, {"flights": [], "url": None, "ok": False})
                     try:
                         flights, url = fetch_one(date, origin, dest, seat)
@@ -183,7 +188,7 @@ def won(v):
     return f"{v:,}"
 
 
-def build_report(cur, prev, year, month):
+def build_report(cur, prev):
     e = html.escape
     S = {  # 메일 클라이언트용 인라인 스타일
         "body": "margin:0;padding:24px;background:#f5f6f8;font-family:-apple-system,'Apple SD Gothic Neo','Malgun Gothic',sans-serif;color:#1d2330;",
@@ -233,7 +238,7 @@ def build_report(cur, prev, year, month):
             for _, f in all_f:
                 cols.setdefault(f["number"], f)
             cols = sorted(cols.values(), key=lambda f: (order.get(f["carrier"], 99), f["dep"]))
-            month_min = min((f["price"] for _, f in all_f), default=None)
+            period_min = min((f["price"] for _, f in all_f), default=None)
 
             head = "".join(
                 f'<th style="{S["th"]}">{e(AIRLINE_NAMES.get(c["carrier"], c["carrier"]))}<br>'
@@ -258,7 +263,7 @@ def build_report(cur, prev, year, month):
                         cells += f'<td style="{S["td"]}color:#c4c8d0;">–</td>'
                         continue
                     style = S["td"]
-                    if f["price"] == month_min:
+                    if f["price"] == period_min:
                         style += "background:#d9f2e3;font-weight:700;"
                     elif f["price"] == day_min:
                         style += "background:#eef8f1;font-weight:600;"
@@ -275,7 +280,7 @@ def build_report(cur, prev, year, month):
             sections += f'''
 <div style="{S["card"]}">
   <h2 style="{S["h2"]}">{route_label} — {seat_label}</h2>
-  <p style="{S["sub"]}">편도 · 성인 1명 · 원화 · 직항. 진한 초록 = 이 달 최저가, 연한 초록 = 그날 최저가. ▼▲ = 어제 대비. 날짜를 누르면 구글 플라이트 검색이 열립니다.</p>
+  <p style="{S["sub"]}">편도 · 성인 1명 · 원화 · 직항. 진한 초록 = 기간 최저가, 연한 초록 = 그날 최저가. ▼▲ = 어제 대비. 날짜를 누르면 구글 플라이트 검색이 열립니다.</p>
   <div style="overflow-x:auto;">
   <table style="{S["table"]}">
     <tr><th style="{S["th"]}">날짜</th><th style="{S["th"]}">그날 최저</th>{head}</tr>
@@ -284,20 +289,26 @@ def build_report(cur, prev, year, month):
   </div>
 </div>'''
 
+    all_dates = sorted({d for b in cur["data"].values() for d in b})
+    def md(iso):
+        x = dt.date.fromisoformat(iso)
+        return f"{x.month}/{x.day}({WEEKDAYS[x.weekday()]})"
+    period = f"{md(all_dates[0])} ~ {md(all_dates[-1])} · {len(all_dates)}일" if all_dates else ""
     errors = ""
     if cur["errors"]:
         errors = (f'<div style="{S["card"]}border-color:#f3c2bd;"><b style="color:#c0392b;">조회 실패 {len(cur["errors"])}건</b>'
                   f'<p style="{S["sub"]}margin-top:6px;">구글이 일시적으로 막았을 수 있습니다. 내일 다시 시도합니다.</p></div>')
 
     return f'''<!DOCTYPE html>
-<html lang="ko"><head><meta charset="utf-8"><title>김포↔홍차오 {year}년 {month}월 최저가</title></head>
+<html lang="ko"><head><meta charset="utf-8"><title>김포↔홍차오 편도 최저가</title></head>
 <body style="{S["body"]}"><div style="{S["wrap"]}">
 <div style="{S["card"]}">
-  <h1 style="font-size:20px;margin:0 0 4px;">김포 ↔ 상하이 홍차오 · {year}년 {month}월 편도 최저가</h1>
+  <h1 style="font-size:20px;margin:0 0 4px;">김포 ↔ 상하이 홍차오 편도 최저가</h1>
+  <p style="font-size:15px;font-weight:600;margin:0 0 6px;">{period}</p>
   <p style="{S["sub"]}">조회 {cur["fetched_at"].replace("T", " ")} · 출처: 구글 플라이트 (항공사 직판·여행사 중 최저가) ·
   대상: {", ".join(AIRLINE_NAMES.get(c, c) for c in CONFIG["carriers"])}</p>
   <table style="{S["table"]}max-width:720px;">
-    <tr><th style="{S["th"]}">구간</th><th style="{S["th"]}">좌석</th><th style="{S["th"]}">이 달 최저가</th></tr>
+    <tr><th style="{S["th"]}">구간</th><th style="{S["th"]}">좌석</th><th style="{S["th"]}">기간 최저가</th></tr>
     {summary_rows}
   </table>
 </div>
@@ -332,17 +343,13 @@ def send_mail(subject, body_html):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--no-email", action="store_true")
-    ap.add_argument("--days", help="예: 1-3 (시험용)")
+    ap.add_argument("--days", help="앞의 N일만 조회 (시험용). 예: 2")
     ap.add_argument("--render-only", help="저장된 JSON으로 리포트만 다시 만들기")
     a = ap.parse_args()
 
-    year, month = map(int, CONFIG["month"].split("-"))
-    ndays = calendar.monthrange(year, month)[1]
+    dates = target_dates()
     if a.days:
-        lo, hi = map(int, a.days.split("-"))
-        days = list(range(lo, hi + 1))
-    else:
-        days = list(range(1, ndays + 1))
+        dates = dates[: int(a.days.split("-")[-1])]
 
     DATA_DIR.mkdir(exist_ok=True)
     REPORT_DIR.mkdir(exist_ok=True)
@@ -354,10 +361,10 @@ def main():
     else:
         prev_files = sorted(p for p in DATA_DIR.glob("*.json") if p.stem < today)
         prev = json.loads(prev_files[-1].read_text(encoding="utf-8")) if prev_files else None
-        cur = collect(year, month, days)
+        cur = collect(dates)
         (DATA_DIR / f"{today}.json").write_text(json.dumps(cur, ensure_ascii=False, indent=1), encoding="utf-8")
 
-    report = build_report(cur, prev, year, month)
+    report = build_report(cur, prev)
     out = REPORT_DIR / f"{today}.html"
     out.write_text(report, encoding="utf-8")
     (REPORT_DIR / "latest.html").write_text(report, encoding="utf-8")
@@ -368,7 +375,7 @@ def main():
         for k in ("GMP-SHA-economy", "SHA-GMP-economy"):
             ps = [f["price"] for v in cur["data"].get(k, {}).values() for f in v["flights"]]
             mins.append(won(min(ps)) if ps else "-")
-        subject = f"[항공권] 김포↔홍차오 {month}월 최저가 · 가는편 {mins[0]}원 / 오는편 {mins[1]}원 ({today})"
+        subject = f"[항공권] 김포↔홍차오 30일 최저가 · 가는편 {mins[0]}원 / 오는편 {mins[1]}원 ({today})"
         send_mail(subject, report)
         print("메일 발송 완료")
 
