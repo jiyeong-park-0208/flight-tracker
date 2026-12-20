@@ -375,7 +375,7 @@ def main():
         for k in ("GMP-SHA-economy", "SHA-GMP-economy"):
             ps = [f["price"] for v in cur["data"].get(k, {}).values() for f in v["flights"]]
             mins.append(won(min(ps)) if ps else "-")
-        subject = f"[항공권] 김포↔홍차오 {CONFIG.get("days", 30)}일 최저가 · 가는편 {mins[0]}원 / 오는편 {mins[1]}원 ({today})"
+        subject = f"[항공권] 김포↔홍차오 {CONFIG.get('days', 30)}일 최저가 · 가는편 {mins[0]}원 / 오는편 {mins[1]}원 ({today})"
         send_mail(subject, report)
         print("메일 발송 완료")
 
