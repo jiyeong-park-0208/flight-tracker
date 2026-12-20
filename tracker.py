@@ -162,21 +162,70 @@ def target_dates(today=None):
     return [(start + dt.timedelta(days=i)).isoformat() for i in range(CONFIG.get("days", 30))]
 
 
-def collect(dates):
+def _finalize(result):
+    """수집 중인 결과를 저장·리포트용으로 정리한 사본을 만든다 (원본은 그대로)."""
+    import copy
+    out = copy.deepcopy(result)
+    out["errors"] = []
+    for key, bucket in out["data"].items():
+        for date, slot in bucket.items():
+            if not slot.pop("ok"):
+                slot["error"] = slot.get("last_error", "조회 실패")
+                out["errors"].append(f"{key} {date}: {slot['error']}")
+            slot.pop("last_error", None)
+            slot.pop("first", None)
+    return out
+
+
+def _pass_stats(result):
+    """1차 결과와 최종 결과를 비교해 2차 이후 조회가 얼마나 보탬이 됐는지 계산한다."""
+    st = {"slots": 0, "first_pass_flights": 0, "later_new": 0, "later_cheaper": 0,
+          "later_max_drop": 0, "complete_then_cheaper": 0, "day_min_changed": 0,
+          "by_carrier": {}, "by_seat": {}, "details": []}
+    for key, bucket in result["data"].items():
+        seat = key.rsplit("-", 1)[1]
+        for date, slot in bucket.items():
+            first = slot.get("first")
+            if first is None:  # 1차에서 실패한 자리: 비교 불가
+                continue
+            st["slots"] += 1
+            final = {f["number"]: f for f in slot["flights"]}
+            st["first_pass_flights"] += len(first)
+            new = [n for n in final if n not in first]
+            cheaper = [n for n in final if n in first and final[n]["price"] < first[n]]
+            st["later_new"] += len(new)
+            st["later_cheaper"] += len(cheaper)
+            if not new and cheaper:
+                st["complete_then_cheaper"] += 1  # 1차에 편은 다 찾았는데 2차에 가격이 내려감
+            for n in cheaper:
+                st["later_max_drop"] = max(st["later_max_drop"], first[n] - final[n]["price"])
+            m1 = min(first.values(), default=None)
+            m2 = min((f["price"] for f in final.values()), default=None)
+            if m2 is not None and (m1 is None or m2 < m1):
+                st["day_min_changed"] += 1
+                st["details"].append(f"{key} {date}: 그날 최저 {won(m1) if m1 else '없음'} → {won(m2)}")
+            for n, f in final.items():
+                for group, name in ((st["by_carrier"], f["carrier"]), (st["by_seat"], seat)):
+                    g = group.setdefault(name, {"found": 0, "missed_first": 0})
+                    g["found"] += 1
+                    g["missed_first"] += n not in first
+    return st
+
+
+def collect(dates, on_pass_done=None):
     """조회 기간 전체를 passes번 돌고 결과를 합친다.
 
     구글은 중국 항공사(FM/MU) 운임을 늦게 붙이는 경우가 있어,
     한 바퀴 돈 뒤 다시 조회하면 빠졌던 편이 잡히는 일이 많다.
     같은 조회가 돌아오기까지 이미 10분 이상 걸리므로 바퀴 사이 대기는 기본 0.
-    두 번째 바퀴 이후 얼마나 보탬이 됐는지 stats에 남긴다.
+    1차 결과를 따로 기억해 두었다가, 2차 이후가 얼마나 보탬이 됐는지 stats에 남긴다.
+    on_pass_done(중간 결과)는 마지막 바퀴 전, 매 바퀴가 끝날 때 불린다 (중간 리포트용).
     """
     carriers = set(CONFIG["carriers"])
     passes = CONFIG.get("passes", 2)
     result = {"fetched_at": dt.datetime.now().isoformat(timespec="minutes"), "data": {}, "errors": []}
     total = passes * len(dates) * len(ROUTES) * len(SEATS)
     n = 0
-    stats = {"passes": passes, "first_pass_flights": 0, "later_new": 0, "later_cheaper": 0,
-             "later_max_drop": 0, "later_drops": []}
     for ps in range(passes):
         if ps and CONFIG.get("pass_gap_seconds", 0):
             time.sleep(CONFIG["pass_gap_seconds"])
@@ -189,22 +238,13 @@ def collect(dates):
                     slot = bucket.setdefault(date, {"flights": [], "url": None, "ok": False})
                     try:
                         flights, url = fetch_one(date, origin, dest, seat)
+                        flights = [f for f in flights if f["carrier"] in carriers]
                         slot["url"], slot["ok"] = url, True
+                        if ps == 0:
+                            slot["first"] = {f["number"]: f["price"] for f in flights}
                         have = {f["number"]: f for f in slot["flights"]}
                         for f in flights:
-                            if f["carrier"] not in carriers:
-                                continue
                             old = have.get(f["number"])
-                            if ps == 0:
-                                stats["first_pass_flights"] += old is None
-                            elif old is None:
-                                stats["later_new"] += 1
-                                stats["later_drops"].append(f"{key} {date} {f['number']} 새로 발견 {won(f['price'])}")
-                            elif f["price"] < old["price"]:
-                                drop = old["price"] - f["price"]
-                                stats["later_cheaper"] += 1
-                                stats["later_max_drop"] = max(stats["later_max_drop"], drop)
-                                stats["later_drops"].append(f"{key} {date} {f['number']} -{won(drop)}")
                             if old is None or f["price"] < old["price"]:
                                 have[f["number"]] = f
                         slot["flights"] = sorted(have.values(), key=lambda f: f["dep"])
@@ -213,21 +253,38 @@ def collect(dates):
                         print(f"[{n}/{total}] {key} {date}: 실패 {e}", flush=True)
                         slot["last_error"] = str(e)
                     time.sleep(random.uniform(*CONFIG.get("delay_seconds", [4, 8])))
-    # 모든 바퀴에서 실패한 날짜만 오류로 남긴다
-    for key, bucket in result["data"].items():
-        for date, slot in bucket.items():
-            if not slot.pop("ok"):
-                slot["error"] = slot.get("last_error", "조회 실패")
-                result["errors"].append(f"{key} {date}: {slot['error']}")
-            slot.pop("last_error", None)
-    stats.update(STATS, final_failures=len(result["errors"]))
-    result["stats"] = stats
+        if on_pass_done and ps + 1 < passes:
+            interim = _finalize(result)
+            interim["interim"] = f"{ps + 1}차 조회 결과입니다. {ps + 2}차 조회가 진행 중이며, 끝나면 이 화면이 갱신됩니다."
+            try:
+                on_pass_done(interim)
+            except Exception as e:
+                print(f"중간 리포트 실패: {e}", flush=True)
+
+    stats = _pass_stats(result) if passes > 1 else {}
+    final = _finalize(result)
+    stats.update(passes=passes, **STATS, final_failures=len(final["errors"]))
+    final["stats"] = stats
     print("── 조회 통계 ──")
-    print(f"1차 조회 항공편    {stats['first_pass_flights']}")
-    print(f"2차 이후 새로 발견 {stats['later_new']}")
-    print(f"2차 이후 가격 인하 {stats['later_cheaper']} (최대 {won(stats['later_max_drop'])}원)")
-    print(f"빈 응답 {stats['empty']} · CAPTCHA {stats['captcha']} · 기타 오류 {stats['other_errors']} · 최종 실패 {stats['final_failures']}")
-    return result
+    for line in stats_lines(stats):
+        print(line)
+    return final
+
+
+def stats_lines(st):
+    if not st:
+        return []
+    lines = [f"{st['passes']}바퀴 · 빈 응답 {st['empty']} · CAPTCHA {st['captcha']} · 기타 오류 {st['other_errors']} · 최종 실패 {st['final_failures']}"]
+    if "slots" in st:
+        lines += [
+            f"1차 발견 {st['first_pass_flights']}편 → 2차 이후 새로 발견 {st['later_new']}편, 가격 인하 {st['later_cheaper']}편 (최대 {won(st['later_max_drop'])}원)",
+            f"1차에 편은 다 찾았는데 2차에 가격이 내려간 건 {st['complete_then_cheaper']} / 그날 최저가가 바뀐 건 {st['day_min_changed']} (비교 {st['slots']}건)",
+            "1차 누락률 · 항공사: " + ", ".join(
+                f"{AIRLINE_NAMES.get(c, c)} {g['missed_first']}/{g['found']}" for c, g in sorted(st["by_carrier"].items())),
+            "1차 누락률 · 좌석: " + ", ".join(
+                f"{dict(SEATS).get(c, c)} {g['missed_first']}/{g['found']}" for c, g in sorted(st["by_seat"].items())),
+        ]
+    return lines
 
 
 # ───────────────────────── 리포트 ─────────────────────────
@@ -345,12 +402,12 @@ def build_report(cur, prev):
     st = cur.get("stats")
     stats_line = ""
     if st:
-        stats_line = (f'<p style="font-size:11px;color:#9ca3af;text-align:center;">'
-                      f'조회 통계 · {st["passes"]}바퀴 · 1차 {st["first_pass_flights"]}편 · '
-                      f'2차 이후 새로 발견 {st["later_new"]}편 · 가격 인하 {st["later_cheaper"]}편'
-                      f'(최대 {won(st["later_max_drop"])}원) · 빈 응답 {st["empty"]} · '
-                      f'CAPTCHA {st["captcha"]} · 최종 실패 {st["final_failures"]}</p>')
+        stats_line = ('<p style="font-size:11px;color:#9ca3af;text-align:center;line-height:1.7;">조회 통계<br>'
+                      + "<br>".join(e(l) for l in stats_lines(st)) + "</p>")
     errors = ""
+    if cur.get("interim"):
+        errors += (f'<div style="{S["card"]}background:#fff8e6;border-color:#f3d48a;">'
+                   f'<b>⏳ {e(cur["interim"])}</b></div>')
     if cur["errors"]:
         errors = (f'<div style="{S["card"]}border-color:#f3c2bd;"><b style="color:#c0392b;">조회 실패 {len(cur["errors"])}건</b>'
                   f'<p style="{S["sub"]}margin-top:6px;">구글이 일시적으로 막았을 수 있습니다. 내일 다시 시도합니다.</p></div>')
@@ -395,6 +452,18 @@ def send_mail(subject, body_html):
         s.send_message(msg)
 
 
+def publish(report_html, message):
+    """리포트를 docs/index.html에 쓰고, GitHub 저장소면 바로 올린다 (중간 리포트용)."""
+    (REPORT_DIR / "latest.html").write_text(report_html, encoding="utf-8")
+    (HERE / "docs").mkdir(exist_ok=True)
+    (HERE / "docs" / "index.html").write_text(report_html, encoding="utf-8")
+    if (HERE / ".git").exists():
+        r = subprocess.run(
+            f'git add docs/index.html && git commit -q -m "{message} $(date +%F)" && git push -q',
+            shell=True, cwd=HERE, capture_output=True, text=True)
+        print("중간 리포트 게시 완료" if r.returncode == 0 else f"중간 리포트 게시 실패: {r.stderr.strip()[:200]}", flush=True)
+
+
 # ───────────────────────── 실행 ─────────────────────────
 
 def main():
@@ -418,10 +487,14 @@ def main():
     else:
         prev_files = sorted(p for p in DATA_DIR.glob("*.json") if p.stem < today)
         prev = json.loads(prev_files[-1].read_text(encoding="utf-8")) if prev_files else None
-        cur = collect(dates)
+        cur = collect(dates, on_pass_done=lambda r: publish(build_report(r, prev), "중간 리포트"))
         (DATA_DIR / f"{today}.json").write_text(json.dumps(cur, ensure_ascii=False, indent=1), encoding="utf-8")
 
     report = build_report(cur, prev)
+    if not a.render_only and cur.get("stats"):
+        with open(HERE / "docs" / "stats-history.jsonl", "a", encoding="utf-8") as fh:
+            st = {k: v for k, v in cur["stats"].items() if k != "details"}
+            fh.write(json.dumps({"date": today, "days": len(dates), **st}, ensure_ascii=False) + "\n")
     out = REPORT_DIR / f"{today}.html"
     out.write_text(report, encoding="utf-8")
     (REPORT_DIR / "latest.html").write_text(report, encoding="utf-8")

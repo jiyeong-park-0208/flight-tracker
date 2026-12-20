@@ -31,7 +31,7 @@ status=$?
 if [ $status = 0 ] && [[ " $* " != *" --days"* ]]; then mkdir -p data && touch "$DONE"; fi
 if [ -d .git ] && [ -f reports/latest.html ]; then
   mkdir -p docs && cp reports/latest.html docs/index.html
-  git add docs/index.html
+  git add docs
   git commit -q -m "리포트 $(date +%F)" && git push -q && echo "웹페이지 갱신 완료" || echo "웹페이지 갱신 실패"
 fi
 echo "===== $(date '+%F %T') 종료 ($status)"
