@@ -22,16 +22,45 @@ cat > "$PLIST" <<PL
 <plist version="1.0"><dict>
   <key>Label</key><string>com.user.flight-tracker</string>
   <key>ProgramArguments</key><array>
-    <string>/bin/bash</string><string>$DIR/run.sh</string>
+    <string>/bin/bash</string><string>$DIR/run.sh</string><string>--auto</string>
   </array>
-  <key>WorkingDirectory</key><string>$DIR</string>
-  <key>StartCalendarInterval</key><dict>
-    <key>Hour</key><integer>$HOUR</integer><key>Minute</key><integer>$MIN</integer>
+  <key>EnvironmentVariables</key><dict>
+    <key>AUTO_HOUR</key><string>$HOUR</string>
   </dict>
+  <key>WorkingDirectory</key><string>$DIR</string>
+  <!-- 켜질 때/로그인할 때 한 번 + 매시 MIN분마다 확인. 오늘 이미 돌았으면 run.sh가 바로 끝낸다 -->
+  <key>RunAtLoad</key><true/>
+  <key>StartCalendarInterval</key><array>
+    <dict><key>Hour</key><integer>0</integer><key>Minute</key><integer>$MIN</integer></dict>
+    <dict><key>Hour</key><integer>1</integer><key>Minute</key><integer>$MIN</integer></dict>
+    <dict><key>Hour</key><integer>2</integer><key>Minute</key><integer>$MIN</integer></dict>
+    <dict><key>Hour</key><integer>3</integer><key>Minute</key><integer>$MIN</integer></dict>
+    <dict><key>Hour</key><integer>4</integer><key>Minute</key><integer>$MIN</integer></dict>
+    <dict><key>Hour</key><integer>5</integer><key>Minute</key><integer>$MIN</integer></dict>
+    <dict><key>Hour</key><integer>6</integer><key>Minute</key><integer>$MIN</integer></dict>
+    <dict><key>Hour</key><integer>7</integer><key>Minute</key><integer>$MIN</integer></dict>
+    <dict><key>Hour</key><integer>8</integer><key>Minute</key><integer>$MIN</integer></dict>
+    <dict><key>Hour</key><integer>9</integer><key>Minute</key><integer>$MIN</integer></dict>
+    <dict><key>Hour</key><integer>10</integer><key>Minute</key><integer>$MIN</integer></dict>
+    <dict><key>Hour</key><integer>11</integer><key>Minute</key><integer>$MIN</integer></dict>
+    <dict><key>Hour</key><integer>12</integer><key>Minute</key><integer>$MIN</integer></dict>
+    <dict><key>Hour</key><integer>13</integer><key>Minute</key><integer>$MIN</integer></dict>
+    <dict><key>Hour</key><integer>14</integer><key>Minute</key><integer>$MIN</integer></dict>
+    <dict><key>Hour</key><integer>15</integer><key>Minute</key><integer>$MIN</integer></dict>
+    <dict><key>Hour</key><integer>16</integer><key>Minute</key><integer>$MIN</integer></dict>
+    <dict><key>Hour</key><integer>17</integer><key>Minute</key><integer>$MIN</integer></dict>
+    <dict><key>Hour</key><integer>18</integer><key>Minute</key><integer>$MIN</integer></dict>
+    <dict><key>Hour</key><integer>19</integer><key>Minute</key><integer>$MIN</integer></dict>
+    <dict><key>Hour</key><integer>20</integer><key>Minute</key><integer>$MIN</integer></dict>
+    <dict><key>Hour</key><integer>21</integer><key>Minute</key><integer>$MIN</integer></dict>
+    <dict><key>Hour</key><integer>22</integer><key>Minute</key><integer>$MIN</integer></dict>
+    <dict><key>Hour</key><integer>23</integer><key>Minute</key><integer>$MIN</integer></dict>
+  </array>
   <key>StandardOutPath</key><string>$DIR/logs/run.log</string>
   <key>StandardErrorPath</key><string>$DIR/logs/run.log</string>
 </dict></plist>
 PL
 launchctl bootout "gui/$(id -u)" "$PLIST" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$PLIST"
-echo "등록 완료: 매일 ${HOUR}:${MIN} 실행 (잠자기 중이었다면 깨어날 때 실행)"
+echo "등록 완료: 매일 ${HOUR}:${MIN} 이후 하루 한 번 실행"
+echo "  (잠자기였으면 깨어날 때, 꺼져 있었으면 켜고 로그인할 때 실행)"

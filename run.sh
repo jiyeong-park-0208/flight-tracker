@@ -4,6 +4,22 @@
 {
 cd "$(dirname "$0")" || exit 1
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+# --auto: launchd가 부른 경우. 하루 한 번, AUTO_HOUR시 이후에만 실행한다.
+AUTO=0
+if [ "$1" = "--auto" ]; then AUTO=1; shift; fi
+TODAY="$(date +%F)"
+DONE="data/.done-$TODAY"
+if [ $AUTO = 1 ]; then
+  [ -f "$DONE" ] && exit 0                                   # 오늘 이미 완료
+  [ "$(date +%H)" -lt "${AUTO_HOUR:-7}" ] && exit 0            # 아직 이른 시각
+fi
+# 동시에 두 번 돌지 않게 잠금 (3시간 넘은 잠금은 비정상 종료로 보고 해제)
+LOCK=".run.lock"
+if ! mkdir "$LOCK" 2>/dev/null; then
+  if [ -n "$(find "$LOCK" -maxdepth 0 -mmin +180 2>/dev/null)" ]; then rm -rf "$LOCK"; mkdir "$LOCK"
+  else [ $AUTO = 1 ] && exit 0; echo "이미 실행 중입니다."; exit 1; fi
+fi
+trap 'rm -rf "$LOCK"' EXIT
 echo "===== $(date '+%F %T') 시작"
 if [ -d .git ]; then
   git pull --rebase -q && echo "코드 최신화 완료" || echo "코드 받기 실패 (기존 코드로 진행)"
@@ -11,6 +27,8 @@ if [ -d .git ]; then
 fi
 ./.venv/bin/python tracker.py "$@"
 status=$?
+# 전체 기간을 정상 조회했으면 오늘 완료 표시 (시험용 --days 실행은 제외)
+if [ $status = 0 ] && [[ " $* " != *" --days"* ]]; then mkdir -p data && touch "$DONE"; fi
 if [ -d .git ] && [ -f reports/latest.html ]; then
   mkdir -p docs && cp reports/latest.html docs/index.html
   git add docs/index.html
