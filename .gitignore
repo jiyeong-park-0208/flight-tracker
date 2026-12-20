@@ -6,3 +6,4 @@ logs/
 debug.html
 *.zip
 .run.lock/
+__pycache__/
