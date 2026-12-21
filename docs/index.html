@@ -47,6 +47,38 @@
   .foot { font-size: 11px; color: var(--faint); text-align: center; line-height: 1.7; }
   a.link { color: var(--sat); }
   .muted { color: var(--faint); }
+  .code { display: none; }
+
+  /* ── 모바일 ── */
+  @media (max-width: 640px) {
+    body { padding: 10px; }
+    .card { padding: 14px 12px; margin-bottom: 12px; border-radius: 8px; }
+    h1 { font-size: 17px; }
+    h2 { font-size: 15px; }
+    .period { font-size: 14px; }
+    table { font-size: 12px; }
+    th { padding: 5px 4px; }
+    td { padding: 5px 6px; }
+    /* 날짜·그날 최저 두 열은 가로 스크롤해도 고정 */
+    .flights th:nth-child(1), .flights td:nth-child(1) {
+      position: sticky; left: 0; z-index: 1; min-width: 76px; max-width: 76px; width: 76px; }
+    .flights th:nth-child(2), .flights td:nth-child(2) {
+      position: sticky; left: 76px; z-index: 1; min-width: 68px; box-shadow: 2px 0 0 var(--line); }
+    .flights td:nth-child(1) { background: #fff; }
+    .flights td:nth-child(2) { background: #fafbfc; }
+    .flights th:nth-child(1), .flights th:nth-child(2) { background: var(--head); }
+    /* 편 머리글은 항공사 이름 대신 코드로 짧게 */
+    .full { display: none; }
+    .code { display: inline; }
+    .dn, .upc { display: block; font-size: 10px; line-height: 1.1; }
+    .summary td { white-space: normal; }
+    .summary td:first-child { min-width: 92px; }
+    .filters { gap: 10px; }
+    .filters > span { display: flex; align-items: center; gap: 6px; width: 100%; }
+    .seg { flex: 1; }
+    .seg button { flex: 1; padding: 7px 4px; }
+    .sub { font-size: 11.5px; }
+  }
 </style>
 </head>
 <body>
@@ -123,7 +155,7 @@ function section(key, routeLabel, seatLabel) {
   const cols = Object.values(colMap).sort((a, b) => (order[a.carrier] ?? 99) - (order[b.carrier] ?? 99) || a.dep.localeCompare(b.dep));
   const periodMin = all.length ? Math.min(...all.map(([, f]) => f.price)) : null;
 
-  const head = cols.map(c => `<th>${esc(AIRLINES[c.carrier] || c.carrier)}<br><span class="fl">${esc(c.number)}<br>${c.dep}→${c.arr}</span></th>`).join("");
+  const head = cols.map(c => `<th><span class="full">${esc(AIRLINES[c.carrier] || c.carrier)}<br></span><span class="fl">${esc(c.number)}<br>${c.dep}<span class="full">→${c.arr}</span></span></th>`).join("");
   const rows = DATA.dates.map(date => {
     const v = days[date];
     const x = day(date);
@@ -150,7 +182,7 @@ function section(key, routeLabel, seatLabel) {
     <h2>${routeLabel} — ${seatLabel}</h2>
     <p class="sub">편도 · 성인 1명 · 원화 · 직항. 진한 초록 = 기간 최저가, 연한 초록 = 그날 최저가.
       ${PREV ? "▼▲ = 어제 대비." : ""} 날짜를 누르면 구글 플라이트 검색이 열립니다.</p>
-    <div class="scroll"><table><tr><th>날짜</th><th>그날 최저</th>${head}</tr>${rows}</table></div>
+    <div class="scroll"><table class="flights"><tr><th>날짜</th><th>그날<br class="code">최저</th>${head}</tr>${rows}</table></div>
   </div>`;
 }
 

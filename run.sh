@@ -13,12 +13,16 @@ if [ $AUTO = 1 ]; then
   [ -f "$DONE" ] && exit 0                                   # 오늘 이미 완료
   [ "$(date +%H)" -lt "${AUTO_HOUR:-7}" ] && exit 0            # 아직 이른 시각
 fi
-# 동시에 두 번 돌지 않게 잠금 (3시간 넘은 잠금은 비정상 종료로 보고 해제)
+# 동시에 두 번 돌지 않게 잠금. 잠금을 만든 프로세스가 이미 없으면(비정상 종료) 잠금을 치운다.
 LOCK=".run.lock"
 if ! mkdir "$LOCK" 2>/dev/null; then
-  if [ -n "$(find "$LOCK" -maxdepth 0 -mmin +180 2>/dev/null)" ]; then rm -rf "$LOCK"; mkdir "$LOCK"
-  else [ $AUTO = 1 ] && exit 0; echo "이미 실행 중입니다."; exit 1; fi
+  OLDPID="$(cat "$LOCK/pid" 2>/dev/null)"
+  if [ -n "$OLDPID" ] && kill -0 "$OLDPID" 2>/dev/null; then
+    [ $AUTO = 1 ] && exit 0; echo "이미 실행 중입니다 (PID $OLDPID)."; exit 1
+  fi
+  rm -rf "$LOCK"; mkdir "$LOCK"
 fi
+echo $$ > "$LOCK/pid"
 trap 'rm -rf "$LOCK"' EXIT
 echo "===== $(date '+%F %T') 시작"
 if [ -d .git ]; then

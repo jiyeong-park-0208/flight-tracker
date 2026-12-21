@@ -44,6 +44,10 @@ class EmptyResult(RuntimeError):
     pass
 
 
+class StaleRun(RuntimeError):
+    pass
+
+
 CAPTCHA_MARKERS = ("/sorry/index", "unusual traffic", "비정상적인 트래픽")
 STATS = {"captcha": 0, "empty": 0, "other_errors": 0}
 
@@ -223,7 +227,8 @@ def collect(dates, on_progress=None):
     result = {"fetched_at": dt.datetime.now().isoformat(timespec="minutes"), "data": {}, "errors": []}
     total = passes * len(dates) * len(ROUTES) * len(SEATS)
     n = 0
-    started = time.time()
+    start_day = dt.date.today()
+    recent = []  # 최근 조회 완료 시각들 (남은 시간 계산용; 잠자기 시간이 끼지 않게 최근 속도만 본다)
     last_pub = [0.0]
 
     def progress(ps, force=False):
@@ -232,9 +237,12 @@ def collect(dates, on_progress=None):
         last_pub[0] = time.time()
         snap = _finalize(result)
         snap["errors"] = []  # 진행 중에는 아직 안 돈 바퀴가 있으니 실패 표시는 최종에만
-        elapsed = time.time() - started
+        pace = None
+        if len(recent) >= 2:
+            gaps = [b - a for a, b in zip(recent, recent[1:]) if b - a < 600]  # 10분 넘는 공백(잠자기)은 제외
+            pace = sum(gaps) / len(gaps) if gaps else None
         snap["progress"] = {"done": n, "total": total, "pass": ps + 1, "passes": passes,
-                            "eta_min": round(elapsed / n * (total - n) / 60) if n else None,
+                            "eta_min": round(pace * (total - n) / 60) if pace else None,
                             "updated": dt.datetime.now().strftime("%H:%M")}
         try:
             on_progress(snap)
@@ -250,6 +258,9 @@ def collect(dates, on_progress=None):
                 key = f"{origin}-{dest}-{seat}"
                 bucket = result["data"].setdefault(key, {})
                 for date in dates:
+                    if dt.date.today() != start_day:
+                        # Mac이 조회 도중 잠들었다가 다음 날 깨어난 경우: 기간이 하루 밀렸으니 중단하고 새로 돌게 한다
+                        raise StaleRun("조회 도중 날짜가 바뀌어 중단합니다 (다음 실행에서 새 기간으로 다시 조회)")
                     n += 1
                     slot = bucket.setdefault(date, {"flights": [], "url": None, "ok": False})
                     try:
@@ -268,6 +279,8 @@ def collect(dates, on_progress=None):
                     except Exception as e:
                         print(f"[{n}/{total}] {key} {date}: 실패 {e}", flush=True)
                         slot["last_error"] = str(e)
+                    recent.append(time.time())
+                    del recent[:-30]
                     time.sleep(random.uniform(*CONFIG.get("delay_seconds", [4, 8])))
                     progress(ps)
         if ps + 1 < passes:
@@ -359,7 +372,16 @@ def main():
         except (ValueError, OSError):
             pass
 
-    cur = collect(dates, on_progress=lambda r: publish(site_payload(r, dates), "진행 상황"))
+    try:
+        cur = collect(dates, on_progress=lambda r: publish(site_payload(r, dates), "진행 상황"))
+    except StaleRun as e:
+        # 화면에 멈춘 진행 막대가 남지 않게, 마지막으로 완료된 결과로 되돌려 둔다
+        print(e, flush=True)
+        prev_file = DOCS / "previous.json"
+        if prev_file.exists():
+            (DOCS / "data.json").write_text(prev_file.read_text(encoding="utf-8"), encoding="utf-8")
+            publish(json.loads(prev_file.read_text(encoding="utf-8")), "중단 · 마지막 완료 결과로 복원")
+        sys.exit(2)
     (DATA_DIR / f"{today}.json").write_text(json.dumps(cur, ensure_ascii=False, indent=1), encoding="utf-8")
     if cur.get("stats") and not a.days:
         with open(DOCS / "stats-history.jsonl", "a", encoding="utf-8") as fh:
